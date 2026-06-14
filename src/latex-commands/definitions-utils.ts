@@ -184,13 +184,13 @@ export const AMSMATH_MACROS: MacroDictionary = {
   // > \renewcommand{\pmod}[1]{
   // >  \pod{{\operator@font mod}\mkern6mu#1}
   // > }
-
-  pmod: {
-    def: '\\quad(\\operatorname{mod}\\ #1)',
-    args: 1,
-    expand: false,
-    captureSelection: false,
-  },
+  //
+  // NOTE: `\pmod` is intentionally NOT defined here as a macro. A macro models
+  // its argument as a non-editable, verbatim-captured string (see `MacroAtom`),
+  // so the `#1` body cannot be navigated into or typed into as a placeholder
+  // slot. Instead, `\pmod` is defined as a function with a single editable
+  // argument in `functions.ts` (see the `\pmod` `defineFunction`), so its body
+  // is a real editable placeholder slot like other single-argument commands.
 
   // > \newcommand{\mod}[1]{
   // >    \allowbreak

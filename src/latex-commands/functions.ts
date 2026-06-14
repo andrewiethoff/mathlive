@@ -7,6 +7,7 @@ import { GenfracAtom, GenfracOptions } from '../atoms/genfrac';
 import { MiddleDelimAtom } from '../atoms/delim';
 
 import { argAtoms, defineFunction } from './definitions-utils';
+import { parseLatex } from '../core/parser';
 import { PlaceholderAtom } from '../atoms/placeholder';
 import { serializeLatexValue } from '../core/registers-utils';
 import type { LatexValue } from '../public/core-types';
@@ -96,6 +97,91 @@ defineFunction(['lim', 'mod'], '', {
       limits: 'over-under',
       variant: 'main',
     }),
+});
+
+// `\pmod` — parenthesized "mod" with an EDITABLE argument body.
+//
+// amsmath defines `\pmod{#1}` as `\quad(\operatorname{mod}\mkern6mu #1)`.
+// Modeling it as a function (rather than a macro) makes the `#1` body a real
+// editable placeholder slot — typing into `\pmod{\placeholder{}}` fills the
+// body, consistent with other single-argument commands (`\sqrt`, `\overline`,
+// `\ang`, ...). A macro would capture the argument as a verbatim, non-editable
+// string. The static decoration (leading `\quad`, parentheses, the `mod`
+// operator and its spacing) is rendered around the editable body box.
+//
+// Parse-once (mirrors `ChemAtom` in `mhchem.ts`, which parses in its ctor and
+// renders the stored atoms through the live `context`): the decoration LaTeX is
+// inert, so we tokenize/parse it ONCE — when the atom is created — and stash the
+// resulting atom arrays on the atom instance. `render` then only calls
+// `Atom.createBox(context, …)` on the cached atoms, so the decoration renders
+// through the LIVE render context (its size + style + mathstyle follow inline
+// vs. display, scriptstyle in a sub/superscript, etc.) instead of being
+// re-tokenized + re-parsed at a hard-coded `displaystyle` on every layout pass.
+const PMOD_PREFIX_LATEX = '\\quad(\\operatorname{mod}\\ ';
+const PMOD_SUFFIX_LATEX = ')';
+
+// The decoration atoms are cached on the `\pmod` atom instance. They are not
+// part of the serialized form (only the editable body round-trips as
+// `\pmod{body}`), so an atom reconstructed via `fromJson` won't carry them —
+// `pmodDecoration` re-parses + memoizes lazily in that case, preserving the
+// parse-once-per-instance invariant.
+type PmodDecoration = { prefix: readonly Atom[]; suffix: readonly Atom[] };
+interface PmodAtom extends Atom {
+  _pmodDecoration?: PmodDecoration;
+}
+
+function pmodDecoration(atom: PmodAtom): PmodDecoration {
+  if (!atom._pmodDecoration) {
+    // Parse with the atom's style so the decoration inherits the same font
+    // style as the command. mathstyle/size are intentionally NOT pinned here:
+    // they are honored at render time by threading the live `context` through
+    // `Atom.createBox` below (the parser's `mathstyle` option only affects
+    // parse-time layout decisions, which this static decoration does not use).
+    atom._pmodDecoration = {
+      prefix: parseLatex(PMOD_PREFIX_LATEX, { style: atom.style }),
+      suffix: parseLatex(PMOD_SUFFIX_LATEX, { style: atom.style }),
+    };
+  }
+  return atom._pmodDecoration;
+}
+
+defineFunction('pmod', '{:math}', {
+  ifMode: 'math',
+  createAtom: (options) => {
+    const atom: PmodAtom = new Atom({
+      ...options,
+      body: argAtoms(options.args![0]),
+    });
+    // Parse the inert decoration ONCE, at creation time (not in `render`).
+    pmodDecoration(atom);
+    return atom;
+  },
+  serialize: (atom, options) => `\\pmod{${atom.bodyToLatex(options)}}`,
+  render: (atom: PmodAtom, context) => {
+    // Editable body box (the argument the caret can enter / type into).
+    const bodyBox = atom.createBox(context);
+    const caret = bodyBox.caret;
+    bodyBox.caret = undefined;
+
+    // Static decoration: `\quad(\operatorname{mod}\ ` ... `)`. Rendered from the
+    // pre-parsed atoms through the LIVE context (size/style/mathstyle follow).
+    // The prefix/suffix are inert (non-editable) — they carry no `atomID`, so
+    // the caret only ever lands in the body slot.
+    const { prefix: prefixAtoms, suffix: suffixAtoms } = pmodDecoration(atom);
+    const prefix = Atom.createBox(context, prefixAtoms);
+    const suffix = Atom.createBox(context, suffixAtoms);
+
+    const boxes: Box[] = [];
+    if (prefix) boxes.push(prefix);
+    boxes.push(bodyBox);
+    if (suffix) boxes.push(suffix);
+
+    return new Box(atom.bind(context, new Box(boxes, { type: 'inner' })), {
+      type: 'inner',
+      isSelected: atom.isSelected,
+      caret,
+    });
+  },
 });
 
 // With Limits
